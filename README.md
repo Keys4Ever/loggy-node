@@ -1,17 +1,23 @@
 # @loggy-logs/node
 
-Logger estructurado para Node.js y NestJS que produce una línea JSON por evento
-conforme a `LogEventV1`.
+La integración oficial de [Loggy](https://github.com/keys4ever/loggy-stack) para
+aplicaciones Node.js y NestJS.
 
-El paquete escribe localmente a stdout o a un archivo rotativo. No conoce API
-keys, no envía datos por red y no implementa reintentos: esas responsabilidades
-pertenecen a `loggy-agent`.
+Loggy reúne los logs de tus aplicaciones en un solo lugar para que puedas
+buscar problemas, entender qué está ocurriendo y recibir alertas cuando algo
+necesita atención. Este paquete se encarga de generar esos logs con el formato
+que Loggy entiende.
 
-## Compatibilidad
+## Cómo funciona
 
-- Node.js 20 o superior.
-- ESM y CommonJS.
-- NestJS 10 y 11 mediante `@loggy-logs/node/nest`.
+```text
+Tu aplicación → @loggy-logs/node → archivo de logs → Loggy Agent → Loggy
+```
+
+La aplicación escribe sus eventos localmente y
+[Loggy Agent](https://github.com/keys4ever/loggy-agent) se ocupa de enviarlos de
+forma segura. Así, un problema de red o una caída temporal de Loggy nunca
+interrumpe tu aplicación.
 
 ## Instalación
 
@@ -19,101 +25,42 @@ pertenecen a `loggy-agent`.
 pnpm add @loggy-logs/node
 ```
 
-El nombre está reservado en el proyecto, pero la versión `0.1.0` todavía no fue
-publicada en npm.
+También puedes instalarlo con npm:
 
-## Node.js
+```bash
+npm install @loggy-logs/node
+```
+
+Requiere Node.js 20 o superior.
+
+## Primer log
 
 ```ts
 import { createLogger } from "@loggy-logs/node";
 
 const logger = createLogger({
-  serviceName: "url-shortener",
-  serviceVersion: process.env.APP_VERSION ?? "dev",
+  serviceName: "mi-aplicacion",
   environment: process.env.NODE_ENV ?? "development",
-  instanceId: process.env.HOSTNAME,
   destination: {
     type: "file",
-    path: process.env.LOG_FILE ?? "./logs/app.jsonl",
-    maxBytes: 100 * 1024 * 1024,
-    maxFiles: 5
+    path: "./logs/app.jsonl"
   }
 });
 
-logger.info("Short URL redirected", {
-  eventName: "url.redirected",
-  attributes: {
-    short_code: "abc123",
-    "http.request.method": "GET",
-    "http.route": "/:shortCode",
-    "http.response.status_code": 302
-  }
-});
+logger.info("La aplicación está lista");
 
-const redisLogger = logger.child({
-  attributes: { component: "redis" }
-});
-
-redisLogger.error("Redis connection failed", {
-  eventName: "redis.connection.failed",
+logger.error("No se pudo conectar a Redis", {
   error: new Error("Connection refused")
 });
-
-await logger.close();
 ```
 
-Si no se configura `destination`, cada evento se escribe como JSONL a stdout.
-El destino de archivo mantiene el orden, escribe fuera del camino síncrono de la
-request y rota como `app.jsonl.1`, `app.jsonl.2`, etc.
-
-## API
-
-El logger expone:
-
-- `trace`, `debug`, `info`, `warn`, `error` y `fatal`;
-- `child` para atributos o recursos compartidos;
-- `flush` para esperar escrituras pendientes;
-- `close` para realizar el flush y cerrar el archivo ordenadamente.
-
-Cada método recibe un mensaje y detalles opcionales:
-
-```ts
-logger.warn("Redirect was slow", {
-  eventName: "url.redirect.slow",
-  resource: {
-    "cloud.region": "us-east-1"
-  },
-  attributes: {
-    duration_ms: 850,
-    request_id: "req-123"
-  },
-  traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
-  spanId: "00f067aa0ba902b7"
-});
-```
-
-`service.name` siempre proviene de la configuración y no puede ser reemplazado
-por datos de una llamada o de un child logger.
-
-## Contexto de request
-
-`runWithLogContext` usa `AsyncLocalStorage`; sus atributos se incorporan a todos
-los eventos creados dentro de la operación asincrónica.
-
-```ts
-import { runWithLogContext } from "@loggy-logs/node";
-
-runWithLogContext(
-  { attributes: { request_id: "req-123" } },
-  async () => {
-    logger.info("Work started");
-    await performWork();
-    logger.info("Work completed");
-  }
-);
-```
+Si no indicas un archivo, los logs se escriben en la salida estándar de la
+aplicación.
 
 ## NestJS
+
+El paquete incluye una integración para NestJS que registra automáticamente
+las peticiones HTTP y reemplaza el logger interno de Nest.
 
 ```ts
 // app.module.ts
@@ -123,16 +70,11 @@ import { LoggyLogsModule } from "@loggy-logs/node/nest";
 @Module({
   imports: [
     LoggyLogsModule.forRoot({
-      serviceName: "url-shortener",
-      serviceVersion: process.env.APP_VERSION ?? "dev",
+      serviceName: "mi-api",
       environment: process.env.NODE_ENV ?? "development",
       destination: {
         type: "file",
-        path: process.env.LOG_FILE ?? "./logs/app.jsonl"
-      },
-      http: {
-        enabled: true,
-        requestIdHeader: "x-request-id"
+        path: "./logs/app.jsonl"
       }
     })
   ]
@@ -151,51 +93,31 @@ app.enableShutdownHooks();
 await app.listen(process.env.PORT ?? 3000);
 ```
 
-El middleware global:
+Cada petición incluye su método, ruta, estado HTTP, duración y un identificador
+que permite seguirla entre varios logs.
 
-- acepta o genera `x-request-id`;
-- lo propaga mediante `AsyncLocalStorage` y en el response;
-- registra método, route template, path sin query string, status, tamaño y
-  duración;
-- usa `INFO`, `WARN` o `ERROR` según el status HTTP.
+## Qué incluye
 
-Puede desactivarse con `http.enabled: false`.
+- Niveles `trace`, `debug`, `info`, `warn`, `error` y `fatal`.
+- Soporte para Node.js, NestJS, ESM y CommonJS.
+- Contexto compartido para relacionar todos los logs de una petición.
+- Rotación de archivos para evitar que crezcan sin límite.
+- Protección automática de contraseñas, tokens, cookies y API keys.
+- Manejo seguro de errores y referencias circulares.
 
-## Redacción y límites
+El logger no envía datos por Internet y no necesita la API key de Loggy. Esa
+responsabilidad pertenece a Loggy Agent.
 
-Se redactan recursivamente claves comunes como:
+## Ecosistema Loggy
 
-- `password` y `passwd`;
-- `authorization` y `proxy-authorization`;
-- `cookie` y `set-cookie`;
-- `token`, `access-token` y `refresh-token`;
-- `apiKey`, `secret`, `client-secret` y `private-key`.
+- [SDK para Node.js](https://github.com/keys4ever/loggy-node)
+- [Agent](https://github.com/keys4ever/loggy-agent)
+- [API](https://github.com/keys4ever/loggy-api)
+- [Infraestructura y documentación](https://github.com/keys4ever/loggy-stack)
+- [Aplicación web](https://github.com/keys4ever/loggy-web)
 
-La comparación ignora mayúsculas, guiones y underscores. Pueden agregarse claves
-mediante `redactKeys`.
-
-La redacción opera por nombre de campo. No puede detectar de forma confiable un
-secreto concatenado dentro del texto libre de `body`; la aplicación no debe
-registrar esos valores.
-
-También se limitan el tamaño de strings y mensajes, profundidad, cantidad de
-atributos y elementos de arrays. Referencias circulares se convierten en
-`[Circular]`, y objetos `Error` conservan nombre, mensaje, stack, `cause` y
-propiedades adicionales.
-
-## Fallos del logger
-
-Las fallas de serialización o escritura no se propagan hacia la aplicación. Se
-pueden observar sin crear un ciclo de logging mediante `onError`:
-
-```ts
-const logger = createLogger({
-  serviceName: "url-shortener",
-  onError(error) {
-    process.stderr.write(`[loggy-logs] ${error.message}\n`);
-  }
-});
-```
+Estos repositorios se publicarán progresivamente mientras Loggy avanza hacia
+su primera versión pública.
 
 ## Desarrollo
 
@@ -204,6 +126,6 @@ pnpm install
 pnpm check
 ```
 
-`pnpm check` ejecuta typecheck, pruebas de contrato/comportamiento y builds ESM
-y CommonJS. El schema V1 fijado para tests se compara con el schema canónico del
-repositorio vecino `loggy-stack` cuando está disponible.
+## Licencia
+
+[MIT](./LICENSE)
