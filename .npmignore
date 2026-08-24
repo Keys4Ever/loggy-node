@@ -1,0 +1,5 @@
+src/
+test/
+coverage/
+tsup.config.ts
+tsconfig.json

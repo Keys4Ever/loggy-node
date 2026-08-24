@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.loggy.local/log-event-v1.schema.json",
+  "title": "Loggy Logs Event V1",
+  "description": "Canonical event accepted by the Loggy Logs ingestion API.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "timestamp",
+    "severity_text",
+    "severity_number",
+    "body",
+    "source",
+    "resource",
+    "attributes"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "event_id": { "type": "string", "format": "uuid" },
+    "timestamp": { "type": "string", "format": "date-time" },
+    "severity_text": {
+      "type": "string",
+      "enum": ["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"]
+    },
+    "severity_number": {
+      "type": "integer",
+      "enum": [1, 5, 9, 13, 17, 21]
+    },
+    "body": { "type": "string", "minLength": 1, "maxLength": 65536 },
+    "event_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9_-]*$"
+    },
+    "resource": {
+      "type": "object",
+      "required": ["service.name"],
+      "minProperties": 1,
+      "maxProperties": 64,
+      "propertyNames": { "minLength": 1, "maxLength": 255 },
+      "properties": {
+        "service.name": { "type": "string", "minLength": 1, "maxLength": 255 }
+      },
+      "additionalProperties": { "$ref": "#/$defs/anyValue" }
+    },
+    "attributes": {
+      "type": "object",
+      "maxProperties": 128,
+      "propertyNames": { "minLength": 1, "maxLength": 255 },
+      "additionalProperties": { "$ref": "#/$defs/anyValue" }
+    },
+    "trace_id": { "type": "string", "pattern": "^([0-9a-f]{32})?$" },
+    "span_id": { "type": "string", "pattern": "^([0-9a-f]{16})?$" }
+  },
+  "allOf": [
+    { "if": { "properties": { "severity_text": { "const": "TRACE" } } }, "then": { "properties": { "severity_number": { "const": 1 } } } },
+    { "if": { "properties": { "severity_text": { "const": "DEBUG" } } }, "then": { "properties": { "severity_number": { "const": 5 } } } },
+    { "if": { "properties": { "severity_text": { "const": "INFO" } } }, "then": { "properties": { "severity_number": { "const": 9 } } } },
+    { "if": { "properties": { "severity_text": { "const": "WARN" } } }, "then": { "properties": { "severity_number": { "const": 13 } } } },
+    { "if": { "properties": { "severity_text": { "const": "ERROR" } } }, "then": { "properties": { "severity_number": { "const": 17 } } } },
+    { "if": { "properties": { "severity_text": { "const": "FATAL" } } }, "then": { "properties": { "severity_number": { "const": 21 } } } }
+  ],
+  "$defs": {
+    "anyValue": {
+      "anyOf": [
+        { "type": "null" },
+        { "type": "string", "maxLength": 65536 },
+        { "type": "boolean" },
+        { "type": "number" },
+        {
+          "type": "array",
+          "maxItems": 256,
+          "items": { "$ref": "#/$defs/anyValue" }
+        },
+        {
+          "type": "object",
+          "maxProperties": 128,
+          "additionalProperties": { "$ref": "#/$defs/anyValue" }
+        }
+      ]
+    }
+  }
+}
