@@ -1,66 +1,157 @@
 # @loggy-logs/node
 
-La integración oficial de [Loggy](https://github.com/keys4ever/loggy-stack) para
-aplicaciones Node.js y NestJS.
+Logger oficial de [Loggy](https://github.com/Keys4Ever/loggy-stack) para Node.js
+y NestJS.
 
-Loggy reúne los logs de tus aplicaciones en un solo lugar para que puedas
-buscar problemas, entender qué está ocurriendo y recibir alertas cuando algo
-necesita atención. Este paquete se encarga de generar esos logs con el formato
-que Loggy entiende.
-
-## Cómo funciona
+Genera eventos JSON estructurados con el formato que entiende Loggy. La
+aplicación escribe localmente y
+[Loggy Agent](https://github.com/Keys4Ever/loggy-agent) se ocupa de la entrega,
+los reintentos y los cortes de red.
 
 ```text
-Tu aplicación → @loggy-logs/node → archivo de logs → Loggy Agent → Loggy
+Aplicación → @loggy-logs/node → archivo JSONL → Loggy Agent → Loggy
 ```
 
-La aplicación escribe sus eventos localmente y
-[Loggy Agent](https://github.com/keys4ever/loggy-agent) se ocupa de enviarlos de
-forma segura. Así, un problema de red o una caída temporal de Loggy nunca
-interrumpe tu aplicación.
+El paquete no realiza requests HTTP y no necesita una API key. Un problema en el
+servicio de observabilidad nunca debe bloquear una request de tu aplicación.
 
 ## Instalación
-
-```bash
-pnpm add @loggy-logs/node
-```
-
-También puedes instalarlo con npm:
 
 ```bash
 npm install @loggy-logs/node
 ```
 
-Requiere Node.js 20 o superior.
+También puedes usar:
 
-## Primer log
+```bash
+pnpm add @loggy-logs/node
+```
+
+Requiere Node.js 20 o superior. Incluye ESM, CommonJS y tipos TypeScript.
+
+## Uso básico
 
 ```ts
 import { createLogger } from "@loggy-logs/node";
 
 const logger = createLogger({
-  serviceName: "mi-aplicacion",
+  serviceName: "ecommerce-api",
+  serviceVersion: process.env.APP_VERSION,
   environment: process.env.NODE_ENV ?? "development",
   destination: {
     type: "file",
-    path: "./logs/app.jsonl"
+    path: "./logs/app.jsonl",
+    maxBytes: 100 * 1024 * 1024,
+    maxFiles: 5
   }
 });
 
-logger.info("La aplicación está lista");
+logger.info("Order created", {
+  eventName: "order.created",
+  attributes: {
+    order_id: "ord_123",
+    amount: 149.9,
+    currency: "USD"
+  }
+});
 
-logger.error("No se pudo conectar a Redis", {
-  error: new Error("Connection refused")
+logger.error("Payment provider failed", {
+  eventName: "payment.failed",
+  error: new Error("Connection refused"),
+  attributes: {
+    provider: "example-pay"
+  }
 });
 ```
 
-Si no indicas un archivo, los logs se escriben en la salida estándar de la
-aplicación.
+Si no indicas `destination`, los eventos se escriben en stdout. Cada llamada
+devuelve el evento normalizado que fue emitido.
+
+## Niveles
+
+```ts
+logger.trace("Trace details");
+logger.debug("Cache miss");
+logger.info("Order created");
+logger.warn("Provider is slow");
+logger.error("Request failed");
+logger.fatal("Process cannot continue");
+```
+
+Los niveles se convierten a `severity_text` y `severity_number` compatibles
+con el contrato Loggy.
+
+## Configuración
+
+| Opción | Requerida | Uso |
+| --- | --- | --- |
+| `serviceName` | Sí | Nombre estable del servicio. |
+| `serviceVersion` | No | Versión o hash del deployment. |
+| `environment` | No | Entorno, por ejemplo `production`. |
+| `instanceId` | No | Instancia, pod o hostname. |
+| `source` | No | Fuente del evento; inicialmente `node`. |
+| `destination` | No | stdout, archivo rotativo o destino personalizado. |
+| `baseAttributes` | No | Atributos presentes en todos los eventos. |
+| `redactKeys` | No | Keys adicionales que deben ocultarse. |
+| `limits` | No | Límites de cuerpo, profundidad y cantidad de atributos. |
+| `onError` | No | Callback para errores internos del logger. |
+
+### Destino de archivo
+
+```ts
+destination: {
+  type: "file",
+  path: "/var/log/my-service/app.jsonl",
+  maxBytes: 100 * 1024 * 1024,
+  maxFiles: 5
+}
+```
+
+Al rotar se generan `app.jsonl.1`, `app.jsonl.2` y sucesivos. Configura el
+agent con el glob `app.jsonl*` para que siga todos los segmentos.
+
+## Loggers derivados
+
+Usa `child` para agregar contexto estable sin repetirlo:
+
+```ts
+const orderLogger = logger.child({
+  attributes: {
+    order_id: "ord_123",
+    customer_id: "cus_456"
+  }
+});
+
+orderLogger.info("Order validation started");
+orderLogger.info("Order validation completed");
+```
+
+## Contexto asíncrono
+
+`runWithLogContext` propaga atributos mediante `AsyncLocalStorage`:
+
+```ts
+import { runWithLogContext } from "@loggy-logs/node";
+
+runWithLogContext(
+  {
+    attributes: {
+      request_id: "req_123",
+      correlation_id: "checkout_456"
+    }
+  },
+  () => {
+    logger.info("Processing request");
+  }
+);
+```
+
+Los atributos del contexto se combinan con los atributos base, del logger hijo y
+de la llamada.
 
 ## NestJS
 
-El paquete incluye una integración para NestJS que registra automáticamente
-las peticiones HTTP y reemplaza el logger interno de Nest.
+Importa la integración desde `@loggy-logs/node/nest`:
 
 ```ts
 // app.module.ts
@@ -70,17 +161,26 @@ import { LoggyLogsModule } from "@loggy-logs/node/nest";
 @Module({
   imports: [
     LoggyLogsModule.forRoot({
-      serviceName: "mi-api",
+      serviceName: "ecommerce-api",
+      serviceVersion: process.env.APP_VERSION,
       environment: process.env.NODE_ENV ?? "development",
       destination: {
         type: "file",
-        path: "./logs/app.jsonl"
+        path: "./logs/app.jsonl",
+        maxBytes: 100 * 1024 * 1024,
+        maxFiles: 5
+      },
+      http: {
+        enabled: true,
+        requestIdHeader: "x-request-id"
       }
     })
   ]
 })
 export class AppModule {}
 ```
+
+Reemplaza el logger interno de Nest al iniciar:
 
 ```ts
 // main.ts
@@ -93,38 +193,62 @@ app.enableShutdownHooks();
 await app.listen(process.env.PORT ?? 3000);
 ```
 
-Cada petición incluye su método, ruta, estado HTTP, duración y un identificador
-que permite seguirla entre varios logs.
+El middleware HTTP:
 
-## Qué incluye
+- conserva o genera `x-request-id`;
+- devuelve el ID en el response;
+- lo propaga a los logs de la request;
+- registra método, ruta, path, status, duración y tamaño;
+- usa `warn` para 4xx y `error` para 5xx.
 
-- Niveles `trace`, `debug`, `info`, `warn`, `error` y `fatal`.
-- Soporte para Node.js, NestJS, ESM y CommonJS.
-- Contexto compartido para relacionar todos los logs de una petición.
-- Rotación de archivos para evitar que crezcan sin límite.
-- Protección automática de contraseñas, tokens, cookies y API keys.
-- Manejo seguro de errores y referencias circulares.
+Puedes desactivarlo con `http: { enabled: false }`.
 
-El logger no envía datos por Internet y no necesita la API key de Loggy. Esa
-responsabilidad pertenece a Loggy Agent.
+## Errores y redacción
 
-## Ecosistema Loggy
+Errores, objetos anidados y referencias circulares se serializan de manera
+segura. Passwords, tokens, cookies, headers de autorización y API keys se
+redactan por defecto. Añade nombres propios de tu dominio mediante
+`redactKeys`:
 
-- [SDK para Node.js](https://github.com/keys4ever/loggy-node)
-- [Agent](https://github.com/keys4ever/loggy-agent)
-- [API](https://github.com/keys4ever/loggy-api)
-- [Infraestructura y documentación](https://github.com/keys4ever/loggy-stack)
-- [Aplicación web](https://github.com/keys4ever/loggy-web)
+```ts
+const logger = createLogger({
+  serviceName: "billing",
+  redactKeys: ["card_number", "security_answer"]
+});
+```
 
-Estos repositorios se publicarán progresivamente mientras Loggy avanza hacia
-su primera versión pública.
+Los límites evitan que un evento accidentalmente enorme consuma memoria o disco
+sin control.
+
+## Cierre limpio
+
+En procesos de larga duración, vacía y cierra el destino durante el shutdown:
+
+```ts
+await logger.flush();
+await logger.close();
+```
+
+`close` debe ejecutarse una sola vez cuando la aplicación deja de producir
+logs.
 
 ## Desarrollo
 
 ```bash
-pnpm install
+corepack enable
+pnpm install --frozen-lockfile
 pnpm check
 ```
+
+`pnpm check` ejecuta typecheck, tests y build. `prepublishOnly` repite la
+misma verificación antes de publicar en npm.
+
+## Ecosistema
+
+- [Loggy Stack](https://github.com/Keys4Ever/loggy-stack)
+- [Loggy Agent](https://github.com/Keys4Ever/loggy-agent)
+- [Loggy API](https://github.com/Keys4Ever/loggy-api)
+- [Loggy Web](https://github.com/Keys4Ever/loggy-web)
 
 ## Licencia
 
